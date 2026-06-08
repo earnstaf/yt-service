@@ -54,3 +54,5 @@ local-archive/
 
 # Built skill bundles
 dist/
+admin-local/
+NEXT_SESSION.md
