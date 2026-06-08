@@ -29,10 +29,11 @@ anthropic>=0.40,<1.0
 google-generativeai>=0.8,<1.0
 
 # Diarization (P2)
-# Pinned <4.0: 4.x adds the gated pyannote/speaker-diarization-community-1
-# dependency, but our pipeline targets speaker-diarization-3.1. Staying on 3.x
-# keeps the runtime aligned with the code and avoids that moving-target gating.
-pyannote.audio>=3.3,<4.0
+# Stays on 4.x to match the installed torch stack (torch 2.12 / torchaudio
+# 2.11); pyannote 3.x needs torchaudio.AudioMetaData, removed in torchaudio 2.1.
+# 4.x requires HF access to the gated pyannote/speaker-diarization-community-1
+# model (terms accepted on the deploy account).
+pyannote.audio>=3.3,<5.0
 
 # Auth + crypto
 argon2-cffi>=23.1,<24.0
