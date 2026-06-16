@@ -309,6 +309,43 @@ async def summarize(
     )
 
 
+async def get_cached_summary(
+    session: AsyncSession,
+    *,
+    video_id: str,
+    style: str,
+) -> SummaryResult | None:
+    """Return an already-cached default summary, or ``None`` — never generates.
+
+    Cache-only counterpart to :func:`summarize` for the default key
+    (empty audience, no custom prompt, no provider override). The read-scoped
+    HTML view uses this so a summary can be shown for tokens that lack the
+    ``summarize`` scope *iff* one was previously generated, without ever
+    incurring LLM cost.
+    """
+    audience_hash = _sha256("")
+    custom_hash = _sha256("")
+    cached = await _lookup_cached_summary(session, video_id, style, audience_hash, custom_hash)
+    if cached is None:
+        return None
+    timestamps = [
+        KeyTimestamp(t=int(x["t"]), label=str(x["label"]))
+        for x in (cached.key_timestamps_jsonb or [])
+    ]
+    return SummaryResult(
+        video_id=video_id,
+        style=style,
+        audience="",
+        summary=cached.summary,
+        key_timestamps=timestamps,
+        provider_used=cached.provider_used,
+        tokens_in=int(cached.tokens_in or 0),
+        tokens_out=int(cached.tokens_out or 0),
+        cost_usd=Decimal(cached.cost_usd or 0),
+        cached=True,
+    )
+
+
 def enrich_with_deep_links(
     timestamps: list[KeyTimestamp], video_id: str
 ) -> list[dict[str, Any]]:
@@ -319,4 +356,10 @@ def enrich_with_deep_links(
     ]
 
 
-__all__ = ["summarize", "SummaryResult", "KeyTimestamp", "enrich_with_deep_links"]
+__all__ = [
+    "KeyTimestamp",
+    "SummaryResult",
+    "enrich_with_deep_links",
+    "get_cached_summary",
+    "summarize",
+]

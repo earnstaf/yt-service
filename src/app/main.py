@@ -33,7 +33,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -47,6 +47,7 @@ from app.auth import bootstrap_admin_token, require_scopes
 from app.config import get_settings
 from app.db import check_db_health, close_db, get_session, get_session_factory
 from app.deep_links import with_deep_links
+from app.html_renderer import render_queued_html, render_transcript_html
 from app.domain import TranscriptRequest
 from app.exceptions import (
     BatchTooLargeError,
@@ -427,7 +428,10 @@ def _build_v1_router() -> APIRouter:
         request: Request,
         v: str = Query(..., description="Video ID or any YouTube URL form"),
         lang: str = Query("en"),
-        format: Literal["json", "text", "srt"] = Query("json"),
+        format: Literal["json", "text", "srt", "html"] = Query("json"),
+        summary: Literal["auto", "none", "deep"] = Query(
+            "auto", description="format=html only: inline summary style (exec_brief/exec_deep)"
+        ),
         force: Literal["whisper", "refresh"] | None = Query(None),
         wait: int = Query(0, ge=0),
         include: str | None = Query(None, description="Comma-separated include tokens"),
@@ -482,6 +486,46 @@ def _build_v1_router() -> APIRouter:
                 payload = await _merge_speakers(
                     session, redis_client, payload, token_id=getattr(token, "id", "")
                 )
+            if format == "html":
+                summary_result = None
+                if summary != "none":
+                    # auto -> exec_brief, deep -> exec_deep. Generation incurs
+                    # LLM cost, so only tokens with the ``summarize`` scope may
+                    # trigger it; read-only tokens get a cached summary if one
+                    # exists, never a fresh generation. Fails closed on cost.
+                    style = "exec_deep" if summary == "deep" else "exec_brief"
+                    scopes = getattr(token, "scopes", None) or []
+                    try:
+                        if "summarize" in scopes:
+                            summary_result = await summarize_task.summarize(
+                                session,
+                                video_id=payload.video_id,
+                                style=style,
+                                audience="",
+                                custom_prompt=None,
+                                max_tokens=1500 if style == "exec_deep" else 800,
+                                include_timestamps=True,
+                                provider_override=None,
+                                language=payload.language,
+                                token_id=getattr(token, "id", None),
+                            )
+                        else:
+                            summary_result = await summarize_task.get_cached_summary(
+                                session,
+                                video_id=payload.video_id,
+                                style=style,
+                            )
+                    except Exception as exc:  # noqa: BLE001 — summary is best-effort
+                        # The transcript is the primary content; a failed
+                        # summary must not 500 the page. Log loud, render without.
+                        _logger.warning(
+                            "html_summary_failed",
+                            video_id=payload.video_id,
+                            style=style,
+                            error=str(exc),
+                        )
+                        summary_result = None
+                return HTMLResponse(render_transcript_html(payload, summary_result))
             if format == "text":
                 return PlainTextResponse(payload.full_text)
             if format == "srt":
@@ -509,6 +553,11 @@ def _build_v1_router() -> APIRouter:
             )
         # job_accepted
         assert isinstance(payload, JobAcceptedResponse)
+        if format == "html":
+            return HTMLResponse(
+                render_queued_html(payload.job_id, payload.video_id, payload.poll_url),
+                status_code=202,
+            )
         return JSONResponse(
             status_code=202,
             content=payload.model_dump(mode="json", exclude_unset=True),
